@@ -122,13 +122,14 @@ call('FPDF_ClosePage', null, [N], [page]);
 const bytes = save(doc, 2 | 8);
 call('FPDF_CloseDocument', null, [N], [doc]);
 const raw = Buffer.from(bytes).toString('latin1');
-assert.ok(!raw.includes('SECRET'), '저장 바이트에 가린 글자가 남았다');
+// 내용 스트림은 압축될 수 있으므로 바이트 검사가 아니라 다시 열어 글자를 뽑아 확인한다(아래)
 assert.ok(raw.includes('/NeedAppearances true') && raw.includes('/AcroForm'), '양식 사전이 저장되지 않았다');
 assert.ok(raw.includes('(hello)'), '필드 값이 저장되지 않았다');
 
 const again = load(bytes);
 const text = pageText(again.doc, 0);
-assert.ok(text.includes('HELLO') && text.includes('WORLD'), `남은 글자: ${text}`);
+// 남은 조각은 원래 자리 · 간격 그대로여야 한다(글자 사이가 벌어지면 추출이 'WO RL D' 처럼 끊긴다)
+assert.ok(/HELLO\s+WORLD/.test(text.trim()) && text.split('HELLO').length === 2, `남은 글자: ${text}`);
 assert.ok(!/S\s*E\s*C\s*R\s*E\s*T/.test(text), `가린 글자가 남았다: ${text}`);
 const p2 = call('FPDF_LoadPage', N, [N, N], [again.doc, 0]);
 assert.equal(call('FPDFPage_GetAnnotCount', N, [N], [p2]), 2);

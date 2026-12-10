@@ -97,7 +97,8 @@ int RedactText(CPDF_TextObject* text,
   RetainPtr<CPDF_Font> font = text->GetFont();
   const std::vector<uint32_t>& codes = text->GetCharCodes();
   const std::vector<float>& positions = text->GetCharPositions();
-  auto origin_x = [&](size_t i) { return i == 0 ? 0.0f : positions[i - 1]; };
+  // 최신 PDFium 의 char_positions_[i] 는 i 번째 글자의 시작 위치(글자 공간, 0 번은 0)다.
+  auto origin_x = [&](size_t i) { return i < positions.size() ? positions[i] : 0.0f; };
   size_t start = 0;
   while (start < n) {
     if (kill[start]) {
@@ -235,9 +236,14 @@ FPDF_EXPORT int FPDF_CALLCONV PXEPage_Redact(FPDF_PAGE page,
         continue;
       }
       affected += killed;
-      p->ErasePageObjectAtIndex(i);
+      // 남는 조각은 원래 객체와 같은 내용 스트림에 둔다. 그래야 그 스트림이 통째로 다시 쓰인다.
+      const int32_t stream = text->GetContentStream();
+      // ErasePageObjectAtIndex 는 스트림을 다시 쓸 대상으로 표시하지 않아 원래 글자가 남는다.
+      // RemovePageObject 는 dirty_streams_ 에 넣으므로 GenerateContent 가 그 스트림을 새로 만든다.
+      p->RemovePageObject(text);
       size_t at = i;
       for (auto& piece : pieces) {
+        piece->SetContentStream(stream);
         p->InsertPageObjectAtIndex(at++, std::move(piece));
       }
     } else if (CPDF_ImageObject* image = obj->AsImage()) {
@@ -246,7 +252,7 @@ FPDF_EXPORT int FPDF_CALLCONV PXEPage_Redact(FPDF_PAGE page,
         ++affected;
       }
       if (remove) {
-        p->ErasePageObjectAtIndex(i);
+        p->RemovePageObject(image);
       }
     }
   }
