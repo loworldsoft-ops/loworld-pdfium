@@ -82,6 +82,21 @@ FPDF_EXPORT int FPDF_CALLCONV PXEForm_SetValue(FPDF_DOCUMENT document,
                                               FPDF_WIDESTRING value,
                                               FPDF_BOOL checked);
 
+// ---- 양식 만들기(판 3) ----
+
+// 위젯 사전 원문(/FT /T /Rect /DA …)으로 새 필드를 만든다. 문서에 /AcroForm 이 없으면 만들고,
+// 기본 글꼴(/Helv · /ZaDb)을 /DR 에 넣는다. 쪽의 /Annots 와 /AcroForm /Fields 에 잇고,
+// 글상자(/Tx) · 선택(/Ch) 은 외형을 만든다(체크 상자는 원문의 /AP 를 그대로 쓴다).
+// 돌려줌: 새 위젯 객체 번호, -2 같은 이름의 필드가 이미 있음, 0 실패.
+FPDF_EXPORT int FPDF_CALLCONV PXEForm_AddField(FPDF_DOCUMENT document,
+                                              FPDF_PAGE page,
+                                              FPDF_BYTESTRING widget_source);
+
+// /AcroForm /NeedAppearances 를 켜거나 끈다. 표준 글꼴로 그릴 수 없는 값(한글 등)을
+// 뷰어가 다시 그리게 할 때 쓴다. /AcroForm 이 없으면 0.
+FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV PXEForm_SetNeedAppearances(FPDF_DOCUMENT document,
+                                                              FPDF_BOOL need);
+
 // ---- 가림(판 2) ----
 
 // 쪽 내용에서 사각형(rects: left,bottom,right,top × count, 사용자 공간)과 겹치는 것을 실제로 지운다.

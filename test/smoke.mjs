@@ -67,7 +67,7 @@ function load(bytes) {
 }
 
 call('FPDF_InitLibrary', null);
-assert.equal(call('PXE_GetApiVersion', N), 2);
+assert.equal(call('PXE_GetApiVersion', N), 3);
 const info = JSON.parse(m.UTF8ToString(call('PXE_GetBuildInfo', N)));
 assert.ok(info.pdfium, 'build info 에 pdfium 리비전이 있어야 한다');
 
@@ -87,7 +87,8 @@ const tp = call('FPDFText_LoadPage', N, [N], [page]);
 const first = charBox(tp, 6);
 const last = charBox(tp, 11);
 call('FPDFText_ClosePage', null, [N], [tp]);
-const rect = [first[0] - 0.5, Math.min(first[1], last[1]) - 1, last[2] + 0.5, Math.max(first[3], last[3]) + 1];
+// 좌우는 글자 상자 안쪽으로 잡는다. 바깥으로 넓히면 앞뒤 공백의 전진 폭과 겹쳐 공백까지 센다.
+const rect = [first[0] + 0.2, Math.min(first[1], last[1]) - 1, last[2] - 0.2, Math.max(first[3], last[3]) + 1];
 const rp = m._malloc(16);
 m.HEAPF32.set(rect, rp / 4);
 const affected = call('PXEPage_Redact', N, [N, N, N, N], [page, rp, 1, 0x000000]);
@@ -100,6 +101,17 @@ assert.ok(annot > 0, 'PXEDoc_AddObject');
 assert.equal(call('PXEPage_AddAnnotRef', N, [N, N, N], [doc, page, annot]), 1);
 assert.equal(call('PXEAnnot_GenerateAP', N, [N, N], [doc, annot]), 1);
 
+// 3-1. 양식 필드 만들기(판 3): 새 이름은 객체 번호, 같은 이름은 -2
+const widget = '<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /Rect [60 600 260 624] /DA (/Helv 0 Tf 0 g) /F 4 >>';
+const fieldNum = call('PXEForm_AddField', N, [N, N, S], [doc, page, widget]);
+assert.ok(fieldNum > 0, `PXEForm_AddField: ${fieldNum}`);
+assert.equal(call('PXEForm_AddField', N, [N, N, S], [doc, page, widget]), -2);
+const wv = m._malloc(32);
+m.stringToUTF16('hello', wv, 32);
+assert.equal(call('PXEForm_SetValue', N, [N, S, N, N], [doc, 'name', wv, 0]), 1);
+m._free(wv);
+assert.equal(call('PXEForm_SetNeedAppearances', N, [N, N], [doc, 1]), 1);
+
 // 4. 쪽 번호 표시 · 언어
 assert.equal(call('PXEDoc_SetCatalogEntry', N, [N, S, S], [doc, 'PageLabels', '<< /Nums [0 << /S /r /P <FEFF0041002D> >>] >>']), 1);
 assert.equal(call('PXEDoc_SetLang', N, [N, S], [doc, 'ko-KR']), 1);
@@ -111,13 +123,15 @@ const bytes = save(doc, 2 | 8);
 call('FPDF_CloseDocument', null, [N], [doc]);
 const raw = Buffer.from(bytes).toString('latin1');
 assert.ok(!raw.includes('SECRET'), '저장 바이트에 가린 글자가 남았다');
+assert.ok(raw.includes('/NeedAppearances true') && raw.includes('/AcroForm'), '양식 사전이 저장되지 않았다');
+assert.ok(raw.includes('(hello)'), '필드 값이 저장되지 않았다');
 
 const again = load(bytes);
 const text = pageText(again.doc, 0);
 assert.ok(text.includes('HELLO') && text.includes('WORLD'), `남은 글자: ${text}`);
 assert.ok(!/S\s*E\s*C\s*R\s*E\s*T/.test(text), `가린 글자가 남았다: ${text}`);
 const p2 = call('FPDF_LoadPage', N, [N, N], [again.doc, 0]);
-assert.equal(call('FPDFPage_GetAnnotCount', N, [N], [p2]), 1);
+assert.equal(call('FPDFPage_GetAnnotCount', N, [N], [p2]), 2);
 call('FPDF_ClosePage', null, [N], [p2]);
 const labelBuf = m._malloc(64);
 const labelLen = call('FPDF_GetPageLabel', N, [N, N, N, N], [again.doc, 0, labelBuf, 64]);
@@ -127,4 +141,4 @@ assert.equal(label, 'A-i');
 call('FPDF_CloseDocument', null, [N], [again.doc]);
 m._free(again.ptr);
 call('FPDF_DestroyLibrary', null);
-console.log('smoke ok', { api: 2, redacted: affected, text, label, bytes: bytes.length, info });
+console.log('smoke ok', { api: 3, redacted: affected, text, label, bytes: bytes.length, info });

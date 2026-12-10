@@ -9,7 +9,7 @@
 #include "fpdfsdk/pxe_build_info.h"
 
 FPDF_EXPORT int FPDF_CALLCONV PXE_GetApiVersion() {
-  return 2;
+  return 3;
 }
 
 FPDF_EXPORT const char* FPDF_CALLCONV PXE_GetBuildInfo() {

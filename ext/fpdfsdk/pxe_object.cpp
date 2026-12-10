@@ -6,6 +6,9 @@
 #include "core/fpdfapi/font/cpdf_font.h"
 #include "core/fpdfapi/page/cpdf_page.h"
 #include "core/fpdfapi/parser/cpdf_array.h"
+#include "core/fpdfapi/parser/cpdf_boolean.h"
+#include "core/fpdfapi/parser/cpdf_name.h"
+#include "core/fpdfapi/parser/cpdf_string.h"
 #include "core/fpdfapi/parser/cpdf_dictionary.h"
 #include "core/fpdfapi/parser/cpdf_document.h"
 #include "core/fpdfapi/parser/cpdf_reference.h"
@@ -263,4 +266,112 @@ FPDF_EXPORT int FPDF_CALLCONV PXEForm_SetValue(FPDF_DOCUMENT document,
     default:
       return -1;
   }
+}
+
+namespace {
+
+// 표준 14 글꼴 하나를 간접 객체로 만들어 /DR /Font 에 이름으로 둔다(이미 있으면 그대로).
+void EnsureStandardFont(CPDF_Document* doc,
+                        CPDF_Dictionary* fonts,
+                        const char* key,
+                        const char* base_font,
+                        bool win_ansi) {
+  if (fonts->KeyExist(key)) {
+    return;
+  }
+  auto font = doc->NewIndirect<CPDF_Dictionary>();
+  font->SetNewFor<CPDF_Name>("Type", "Font");
+  font->SetNewFor<CPDF_Name>("Subtype", "Type1");
+  font->SetNewFor<CPDF_Name>("BaseFont", base_font);
+  if (win_ansi) {
+    font->SetNewFor<CPDF_Name>("Encoding", "WinAnsiEncoding");
+  }
+  fonts->SetNewFor<CPDF_Reference>(key, doc, font->GetObjNum());
+}
+
+RetainPtr<CPDF_Dictionary> EnsureAcroForm(CPDF_Document* doc) {
+  RetainPtr<CPDF_Dictionary> root = doc->GetMutableRoot();
+  if (!root) {
+    return nullptr;
+  }
+  RetainPtr<CPDF_Dictionary> acro = root->GetMutableDictFor("AcroForm");
+  if (!acro) {
+    acro = doc->NewIndirect<CPDF_Dictionary>();
+    root->SetNewFor<CPDF_Reference>("AcroForm", doc, acro->GetObjNum());
+  }
+  acro->GetOrCreateArrayFor("Fields");
+  if (!acro->KeyExist("DA")) {
+    acro->SetNewFor<CPDF_String>("DA", "/Helv 0 Tf 0 g");
+  }
+  RetainPtr<CPDF_Dictionary> dr = acro->GetOrCreateDictFor("DR");
+  RetainPtr<CPDF_Dictionary> fonts = dr->GetOrCreateDictFor("Font");
+  EnsureStandardFont(doc, fonts.Get(), "Helv", "Helvetica", true);
+  EnsureStandardFont(doc, fonts.Get(), "ZaDb", "ZapfDingbats", false);
+  return acro;
+}
+
+}  // namespace
+
+FPDF_EXPORT int FPDF_CALLCONV PXEForm_AddField(FPDF_DOCUMENT document,
+                                              FPDF_PAGE page,
+                                              FPDF_BYTESTRING widget_source) {
+  CPDF_Document* doc = CPDFDocumentFromFPDFDocument(document);
+  CPDF_Page* p = CPDFPageFromFPDFPage(page);
+  if (!doc || !p) {
+    return 0;
+  }
+  RetainPtr<CPDF_Object> parsed = ParseSource(doc, widget_source);
+  RetainPtr<CPDF_Dictionary> widget =
+      parsed ? ToDictionary(std::move(parsed)) : nullptr;
+  if (!widget || !widget->KeyExist("FT") || !widget->KeyExist("T")) {
+    return 0;
+  }
+  const WideString name = widget->GetUnicodeTextFor("T");
+  if (name.IsEmpty()) {
+    return 0;
+  }
+  {
+    CPDF_InteractiveForm existing(doc);
+    if (existing.CountFields(name) > 0) {
+      return -2;
+    }
+  }
+  RetainPtr<CPDF_Dictionary> acro = EnsureAcroForm(doc);
+  if (!acro) {
+    return 0;
+  }
+  const ByteString ft = widget->GetNameFor("FT");
+  const uint32_t objnum = doc->AddIndirectObject(widget);
+  RetainPtr<CPDF_Dictionary> page_dict = p->GetMutableDict();
+  page_dict->GetOrCreateArrayFor("Annots")->AppendNew<CPDF_Reference>(doc,
+                                                                      objnum);
+  if (page_dict->GetObjNum()) {
+    widget->SetNewFor<CPDF_Reference>("P", doc, page_dict->GetObjNum());
+  }
+  acro->GetOrCreateArrayFor("Fields")->AppendNew<CPDF_Reference>(doc, objnum);
+  if (ft == "Tx") {
+    CPDF_GenerateAP::GenerateFormAP(doc, widget.Get(),
+                                    CPDF_GenerateAP::kTextField);
+  } else if (ft == "Ch") {
+    const bool combo = (widget->GetIntegerFor("Ff") & (1 << 17)) != 0;
+    CPDF_GenerateAP::GenerateFormAP(
+        doc, widget.Get(),
+        combo ? CPDF_GenerateAP::kComboBox : CPDF_GenerateAP::kListBox);
+  }
+  return static_cast<int>(objnum);
+}
+
+FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV
+PXEForm_SetNeedAppearances(FPDF_DOCUMENT document, FPDF_BOOL need) {
+  CPDF_Document* doc = CPDFDocumentFromFPDFDocument(document);
+  if (!doc || !doc->GetRoot()) {
+    return false;
+  }
+  RetainPtr<CPDF_Dictionary> acro =
+      doc->GetMutableRoot()->GetMutableDictFor("AcroForm");
+  if (!acro) {
+    return false;
+  }
+  acro->SetNewFor<CPDF_Boolean>("NeedAppearances", !!need);
+  return true;
 }

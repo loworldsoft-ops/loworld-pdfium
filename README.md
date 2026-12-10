@@ -39,6 +39,7 @@ PDFium 받기 · 패치 · 설정 단계는 [bblanchon/pdfium-binaries](https://
 | 2 | `PXEPage_AddAnnotRef` | 쪽 `/Annots` 에 주석 연결 |
 | 2 | `PXEAnnot_GenerateAP` | 주석 사전으로 표준 외형(/AP) 생성 |
 | 2 | `PXEForm_GenerateAP` · `PXEForm_SetValue` | 양식 위젯 외형 생성, 이름으로 필드 값 넣기 |
+| 3 | `PXEForm_AddField` · `PXEForm_SetNeedAppearances` | 새 양식 필드(AcroForm 이 없으면 만듦), 뷰어가 외형을 다시 그리게 하기 |
 | 2 | `PXEPage_Redact` | 실제 가림: 글자 단위 삭제, 그림 화소 칠하기, 폼 안 글자는 거부 |
 
 PDFium 최신판에 이미 있는 것은 새로 만들지 않는다: 새 글꼴 서브셋 저장(`FPDF_SaveAsCopy` 의 `FPDF_SUBSET_NEW_FONTS`), 참조되지 않는 옛 객체를 저장하지 않는 것(전체 저장 시).
