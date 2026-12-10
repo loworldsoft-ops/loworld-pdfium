@@ -158,6 +158,12 @@ jobs:
         working-directory: pb
         run: |
           steps/08-licenses.sh
+          # 빌린 단계가 모르는 라이브러리(경고 "Unknown library")는 여기서 직접 고지를 넣는다
+          for lib in brotli; do
+            if [[ ! -f "staging/licenses/$lib.txt" && -f "pdfium/third_party/$lib/LICENSE" ]]; then
+              cp "pdfium/third_party/$lib/LICENSE" "staging/licenses/$lib.txt"
+            fi
+          done
           {
             echo "Loworld PDF engine — third party notices"
             echo "PDFium $(jq -r .pdfium ../build-info.json)"
