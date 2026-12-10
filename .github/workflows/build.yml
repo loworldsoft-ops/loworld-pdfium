@@ -137,7 +137,7 @@ jobs:
             --arg extHash "${{ needs.resolve.outputs.ext }}" \
             --arg emsdk "$EMSDK_VERSION" \
             --arg builder "$BUILDER_REPO@$BUILDER_SHA" \
-            '{pdfium:$pdfium, ext:$ext, extHash:$extHash, emsdk:$emsdk, builder:$builder, api:1}')
+            '{pdfium:$pdfium, ext:$ext, extHash:$extHash, emsdk:$emsdk, builder:$builder, api:2}')
           echo "$INFO" > ../build-info.json
           node ../engine/scripts/inject-ext.mjs pdfium "$INFO"
       - name: Install (2/2)
