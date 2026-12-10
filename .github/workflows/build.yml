@@ -1,0 +1,207 @@
+name: Build engine
+
+# 최신 PDFium + 자체 확장(PXE_)을 WASM 으로 빌드해 Release 로 올린다.
+# - 매주 월요일: 가장 최근 chromium/NNNN 가지를 확인해 새 리비전이면 빌드한다.
+# - 확장(ext/) · 스크립트가 main 에 들어오면 빌드한다.
+# - 손으로: 채널(latest-branch | main | 가지 이름)을 골라 빌드한다.
+# PDFium 받기 · 패치 · 설정은 bblanchon/pdfium-binaries(MIT)의 단계를 고정 커밋으로 빌려 쓴다.
+
+on:
+  schedule:
+    - cron: '0 18 * * 0' # 매주 월요일 03:00 KST
+  push:
+    branches: [main]
+    paths:
+      - 'ext/**'
+      - 'scripts/**'
+      - 'test/**'
+      - '.github/workflows/build.yml'
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: 'PDFium 채널: latest-branch(최근 출시 가지) | main(맨 끝) | 가지 이름(chromium/NNNN)'
+        type: string
+        default: latest-branch
+      force:
+        description: '같은 리비전 · 확장의 Release 가 있어도 다시 빌드'
+        type: boolean
+        default: false
+
+permissions: {}
+
+env:
+  # 빌드 단계를 빌려 오는 저장소와 커밋. 올릴 때는 그 저장소의 최근 Build 가 초록인지 보고 바꾼다.
+  BUILDER_REPO: bblanchon/pdfium-binaries
+  BUILDER_SHA: af2a0d74208664986eb3875612e7a5d10ebaffbe
+  EMSDK_VERSION: 3.1.72
+
+concurrency:
+  group: build-engine-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    name: Resolve revision
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      branch: ${{ steps.ref.outputs.branch }}
+      sha: ${{ steps.ref.outputs.sha }}
+      ext: ${{ steps.key.outputs.ext }}
+      tag: ${{ steps.key.outputs.tag }}
+      skip: ${{ steps.key.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - id: ref
+        run: bash scripts/resolve-ref.sh "${{ inputs.channel || 'latest-branch' }}"
+      - id: key
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ steps.ref.outputs.branch }}
+          SHA: ${{ steps.ref.outputs.sha }}
+          FORCE: ${{ inputs.force || false }}
+        run: |
+          # 확장 식별자: ext · scripts · test 의 내용 해시(README 만 바뀌면 다시 빌드하지 않는다)
+          EXT=$(git ls-tree -r HEAD ext scripts test .github/workflows/build.yml | sha256sum | cut -c1-8)
+          NAME=$(echo "$BRANCH" | sed 's#chromium/##; s#/#-#g')
+          TAG="pdfium-${NAME}-${SHA:0:8}-e${EXT}"
+          echo "ext=$EXT" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if [[ "$FORCE" != "true" ]] && gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "이미 있다: $TAG" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "빌드: $TAG ($BRANCH @ $SHA)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  build:
+    name: Build WASM
+    needs: resolve
+    if: needs.resolve.outputs.skip != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    permissions:
+      contents: read
+    env:
+      PDFium_BRANCH: ${{ needs.resolve.outputs.branch }}
+      PDFium_IS_DEBUG: 'false'
+      PDFium_TARGET_CPU: wasm
+      PDFium_TARGET_OS: emscripten
+      PDFium_TARGET_ENVIRONMENT: ''
+      PDFium_ENABLE_V8: 'false'
+      PDFium_BUILD_TYPE: shared
+      PDFium_VERSION: ''
+    steps:
+      - name: Checkout this repo
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          path: engine
+      - name: Checkout builder steps
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ env.BUILDER_REPO }}
+          ref: ${{ env.BUILDER_SHA }}
+          persist-credentials: false
+          path: pb
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: Environment
+        working-directory: pb
+        run: steps/00-environment.sh
+      - name: Install (1/2)
+        working-directory: pb
+        run: steps/01-install.sh
+      - name: Checkout PDFium
+        working-directory: pb
+        timeout-minutes: 30
+        run: |
+          steps/02-checkout.sh
+          ACTUAL=$(git -C pdfium rev-parse HEAD)
+          echo "PDFium HEAD: $ACTUAL (요청 ${{ needs.resolve.outputs.sha }})" >> "$GITHUB_STEP_SUMMARY"
+      - name: Apply patches
+        working-directory: pb
+        run: steps/03-patch.sh
+      - name: Inject extension
+        working-directory: pb
+        run: |
+          INFO=$(jq -cn \
+            --arg pdfium "${{ needs.resolve.outputs.branch }}@$(git -C pdfium rev-parse HEAD)" \
+            --arg ext "${{ github.sha }}" \
+            --arg extHash "${{ needs.resolve.outputs.ext }}" \
+            --arg emsdk "$EMSDK_VERSION" \
+            --arg builder "$BUILDER_REPO@$BUILDER_SHA" \
+            '{pdfium:$pdfium, ext:$ext, extHash:$extHash, emsdk:$emsdk, builder:$builder, api:1}')
+          echo "$INFO" > ../build-info.json
+          node ../engine/scripts/inject-ext.mjs pdfium "$INFO"
+      - name: Install (2/2)
+        working-directory: pb
+        run: steps/04-install-extras.sh
+      - name: Configure
+        working-directory: pb
+        run: |
+          steps/05-configure.sh
+          { echo '## args.gn'; echo '```gn'; cat pdfium/out/args.gn; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Build libpdfium
+        working-directory: pb
+        run: ninja -C pdfium/out pdfium
+      - name: Link engine
+        working-directory: pb
+        run: bash ../engine/scripts/link.sh pdfium/out ../dist
+      - name: Collect licenses
+        working-directory: pb
+        run: |
+          steps/08-licenses.sh
+          {
+            echo "Loworld PDF engine — third party notices"
+            echo "PDFium $(jq -r .pdfium ../build-info.json)"
+            for f in staging/licenses/*.txt; do
+              echo; echo "================================================================"
+              echo "$(basename "$f" .txt)"; echo "================================================================"
+              cat "$f"
+            done
+          } > ../dist/THIRD_PARTY_NOTICES.txt
+      - name: Smoke test
+        run: node engine/test/smoke.mjs dist
+      - name: Checksums
+        working-directory: dist
+        run: |
+          cp ../build-info.json .
+          sha256sum engine.mjs engine.wasm THIRD_PARTY_NOTICES.txt build-info.json exports.txt > SHA256SUMS
+          cat SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: engine
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: [resolve, build]
+    if: needs.resolve.outputs.skip != 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: engine
+          path: dist
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          BRANCH: ${{ needs.resolve.outputs.branch }}
+        run: |
+          PRE=""
+          [[ "$BRANCH" == "main" ]] && PRE="--prerelease"
+          NOTES=$(printf 'PDFium %s\n\n```\n%s\n```\n' "$BRANCH" "$(cat dist/SHA256SUMS)")
+          gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "$TAG" --notes "$NOTES" $PRE
